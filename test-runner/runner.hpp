@@ -145,7 +145,7 @@ struct EmulatorRunner : ares::Platform {
   //Binary trace of executed KSEG0 PC ranges, icache fills and VI tick marks for
   //offline instruction-cache analysis (see CPU::ExecTrace; requires
   //ARES_ENABLE_DEBUG_TOOLS). Both return "" on success or an error message.
-  auto cpuTraceStart(const nall::string& path, u64 maxBytes) -> nall::string;
+  auto cpuTraceStart(const nall::string& path, const ares::Nintendo64::CPU::ExecTrace::Options& options) -> nall::string;
   auto cpuTraceStop(ares::Nintendo64::CPU::ExecTrace::Stats& out) -> nall::string;
 
   //--- ISViewer log --------------------------------------------------------

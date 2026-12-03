@@ -352,16 +352,24 @@ auto js_setRecompiler(JSContext* c, JSValueConst, int argc, JSValueConst* argv) 
 
 auto js_cpuTraceStart(JSContext* c, JSValueConst, int argc, JSValueConst* argv) -> JSValue {
   { JSValue g = requireNotInCallback(c, "cpuTraceStart()"); if(JS_IsException(g)) return g; }
-  if(argc < 1 || !JS_IsString(argv[0])) return throwError(c, "cpuTraceStart(path [, {maxBytes}]) requires a path");
-  int64_t maxBytes = 0;
+  if(argc < 1 || !JS_IsString(argv[0])) return throwError(c, "cpuTraceStart(path [, {maxBytes, keepLast, pcFrom, pcTo, cycleFrom, cycleTo}]) requires a path");
+  ares::Nintendo64::CPU::ExecTrace::Options options;
   if(argc >= 2 && JS_IsObject(argv[1])) {
-    JSValue v = JS_GetPropertyStr(c, argv[1], "maxBytes");
-    bool bad = !JS_IsUndefined(v) && JS_ToInt64(c, &maxBytes, v) < 0;
-    JS_FreeValue(c, v);
-    if(bad) return JS_EXCEPTION;
-    if(maxBytes < 0) return throwError(c, "cpuTraceStart: maxBytes must be >= 0");
+    struct Field { const char* name; u64* value; } fields[] = {
+      {"maxBytes", &options.maxBytes}, {"keepLast", &options.keepLast}, {"pcFrom", &options.pcFrom},
+      {"pcTo", &options.pcTo}, {"cycleFrom", &options.cycleFrom}, {"cycleTo", &options.cycleTo},
+    };
+    for(auto& field : fields) {
+      JSValue v = JS_GetPropertyStr(c, argv[1], field.name);
+      int64_t n = 0;
+      bool bad = !JS_IsUndefined(v) && JS_ToInt64(c, &n, v) < 0;
+      JS_FreeValue(c, v);
+      if(bad) return JS_EXCEPTION;
+      if(n < 0) return throwError(c, string{"cpuTraceStart: ", field.name, " must be >= 0"});
+      *field.value = (u64)n;
+    }
   }
-  if(auto err = emulatorRunner.cpuTraceStart(jsStr(c, argv[0]), (u64)maxBytes)) return throwError(c, err);
+  if(auto err = emulatorRunner.cpuTraceStart(jsStr(c, argv[0]), options)) return throwError(c, err);
   return JS_UNDEFINED;
 }
 
@@ -379,6 +387,8 @@ auto js_cpuTraceStop(JSContext* c, JSValueConst, int, JSValueConst*) -> JSValue 
   number("bytes", (double)s.bytes);
   number("icacheHits", (double)s.icacheHits);
   number("icacheMisses", (double)s.icacheMisses);
+  number("skipped", (double)s.skipped);
+  number("dropped", (double)s.dropped);
   JS_SetPropertyStr(c, obj, "truncated", JS_NewBool(c, s.truncated));
   return obj;
 }

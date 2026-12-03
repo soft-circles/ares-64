@@ -284,15 +284,15 @@ Requires an ares build with `ARES_ENABLE_DEBUG_TOOLS`.
 | Function | Description |
 | --- | --- |
 | `setRecompiler(enabled)` | Before `loadRom`. `false` runs the CPU interpreter: slower, but it fetches every instruction through the modelled cache the way the hardware does. Use it when a trace must reproduce the emulator's cache behaviour exactly |
-| `cpuTraceStart(path, {maxBytes?})` | Start writing a trace to `path`. The file begins with the current content of all 512 icache lines. Recording stops once `maxBytes` (default: unlimited) is reached |
-| `cpuTraceStop()` | Finish the file. → `{ records, instructions, uncached, fills, frames, bytes, truncated, icacheHits, icacheMisses }` |
+| `cpuTraceStart(path, {maxBytes?, keepLast?, pcFrom?, pcTo?, cycleFrom?, cycleTo?})` | Start writing a trace to `path`. The file begins with the current content of all 512 icache lines. Recording stops once `maxBytes` (default: unlimited) is reached. The other options are below |
+| `cpuTraceStop()` | Finish the file. → `{ records, instructions, uncached, fills, frames, bytes, truncated, skipped, dropped, icacheHits, icacheMisses }` |
 | `cpuCacheStats()` | → `{ cpuCycles, icacheHits, icacheMisses }`, running totals of the core's counters |
 | `writeFile(path, text)` | Write a UTF-8 text file. Scripts have no libc module, and a capture usually drops a small JSON sidecar next to its trace recording which build produced it |
 | `fileSha256(path)` | Lower-case hex SHA-256 of a file on disk, e.g. the ELF a traced ROM was built from |
 
 `instructions` counts instructions executed in KSEG0 (the cached segment),
 `uncached` everything else, and `fills` every icache line fill while tracing,
-for both CPU executors. `icacheHits`/`icacheMisses` are deltas of the core's
+for both CPU executors; with a PC range or cycle window, only those recorded. `icacheHits`/`icacheMisses` are deltas of the core's
 counters, which the recompiler only maintains in homebrew mode, so prefer
 `fills` for exact miss counts.
 
@@ -311,9 +311,35 @@ ares.waitFrames(120);
 console.log(ares.cpuTraceStop());
 ```
 
+Options that narrow the trace, for reading what a ROM did rather than replaying
+its cache:
+
+| Option | Effect |
+| --- | --- |
+| `pcFrom`, `pcTo` | Record only instructions with `pcFrom <= pc < pcTo` (virtual), and the fills of the lines the range covers. Both or neither |
+| `cycleFrom`, `cycleTo` | Record only instructions and fills while the CPU cycle count, as `cpuCacheStats().cpuCycles` reports it, is in `[cycleFrom, cycleTo)`. Either bound may be left out |
+| `keepLast` | Keep only the last `keepLast` bytes of records in memory and write them at `cpuTraceStop()`, so a hang's last instructions survive a run of any length. Excludes `maxBytes` |
+
+`skipped` counts the instructions a PC range or cycle window left out, and
+`dropped` the records `keepLast` overwrote. Frame records are kept whatever the
+filters. With `keepLast`, the header's icache content is from the start of the
+trace, not from its first kept record, so such a trace cannot be replayed.
+
+```js
+ares.waitFrames(540);
+const now = ares.cpuCacheStats().cpuCycles;
+ares.cpuTraceStart("hang.xtrace", {keepLast: 4 << 20, cycleFrom: now + 1_000_000});
+ares.waitFrames(10);
+console.log(ares.cpuTraceStop());
+```
+
+Tracing compiles a call before every instruction into the recompiler, which
+moves emulated timing: a traced run under the recompiler is close to the
+interpreter's timing, not to an untraced run's.
+
 File format, all little-endian. A 2080-byte header: magic `P64XTRC1`, `u32`
 version (1), `u32` header size, `u32` line count (512), `u32` flags (bit 0:
-recompiler enabled), `u64` CPU cycles at start, then one `u32` per icache line
+recompiler enabled, bit 1: `keepLast`, bit 2: PC range, bit 3: cycle window), `u64` CPU cycles at start, then one `u32` per icache line
 with the physical address of its content (`0xffffffff` = invalid). Then 12-byte
 records `u32 a, u32 b, u32 typeAndCount`, type in the top 4 bits:
 
@@ -324,7 +350,7 @@ records `u32 a, u32 b, u32 typeAndCount`, type in the top 4 bits:
 | 2 | fill | the icache line at physical address `a` was filled |
 | 3 | uncached | `a` instructions ran outside KSEG0 |
 | 4 | reset | the machine was powered or reset: every line is invalid |
-| 15 | totals | written by `cpuTraceStop()`; low bits 0: `a`/`b` = instruction count (low/high word), 1: fill count, 2: `a` bit 0 = truncated, `b` = frames |
+| 15 | totals | written by `cpuTraceStop()`; low bits 0: `a`/`b` = instruction count (low/high word), 1: fill count, 2: `a` bit 0 = truncated, bit 1 = `keepLast` dropped records, `b` = frames |
 
 Ranges are split at every fill, so fetches and fills appear in exactly the order
 the emulated cache saw them.

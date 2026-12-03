@@ -149,12 +149,12 @@ auto EmulatorRunner::runSeconds(double seconds) -> void {
 
 //--- CPU execution trace ---------------------------------------------------
 
-auto EmulatorRunner::cpuTraceStart(const string& path, u64 maxBytes) -> string {
+auto EmulatorRunner::cpuTraceStart(const string& path, const ares::Nintendo64::CPU::ExecTrace::Options& options) -> string {
 #if !ARES_DEBUG_TOOLS
   return "ares was built without ARES_ENABLE_DEBUG_TOOLS; CPU tracing is unavailable";
 #else
   if(!root) return "no ROM loaded";
-  return ares::Nintendo64::cpu.execTrace.start(path, maxBytes);
+  return ares::Nintendo64::cpu.execTrace.start(path, options);
 #endif
 }
 
