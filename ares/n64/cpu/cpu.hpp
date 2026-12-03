@@ -1613,12 +1613,28 @@ struct CPU : Thread {
     enum : u32 {
       TotalInstructions = 0,  //a/b = KSEG0 instructions (low/high)
       TotalFills        = 1,  //a/b = icache fills (low/high)
-      TotalFlags        = 2,  //a bit 0 = truncated by maxBytes, b = frames
+      TotalFlags        = 2,  //a bit 0 = truncated by maxBytes, bit 1 = keepLast dropped records, b = frames
+    };
+    enum : u32 {
+      FlagRecompiler = 1 << 0,
+      FlagKeepLast   = 1 << 1,  //records are the last keepLast bytes; the header's icache content is from the start
+      FlagPcRange    = 1 << 2,  //only instructions with pcFrom <= pc < pcTo, and fills of their lines
+      FlagCycles     = 1 << 3,  //only instructions and fills with cycleFrom <= CPU cycles < cycleTo
+    };
+
+    struct Options {
+      u64 maxBytes = 0;   //0 = unlimited
+      u64 keepLast = 0;   //0 = write as it goes; else keep only the last keepLast bytes of records
+      u64 pcFrom = 0;     //pcTo = 0: no PC filter
+      u64 pcTo = 0;
+      u64 cycleFrom = 0;  //cycleTo = 0: no upper bound
+      u64 cycleTo = 0;
     };
     static constexpr u32 version = 1;
     static constexpr u32 headerBytes = 8 + 4 * 4 + 8 + 512 * 4;
     static constexpr u32 countMask = 0x0fff'ffff;
     static constexpr u32 bufferBytes = 1 << 20;
+    static constexpr u64 maxKeepLast = 1ull << 30;
 
     struct Stats {
       u64 records = 0;
@@ -1628,12 +1644,14 @@ struct CPU : Thread {
       u64 frames = 0;
       u64 bytes = 0;
       bool truncated = false;
+      u64 skipped = 0;       //instructions the PC range or cycle window left out
+      u64 dropped = 0;       //records keepLast overwrote
       s64 icacheHits = 0;    //core counter deltas (the recompiler only maintains
       s64 icacheMisses = 0;  //them in homebrew mode)
     };
 
     auto active() const -> bool { return file != nullptr; }
-    auto start(const string& path, u64 maxBytes) -> string;  //"" or an error message
+    auto start(const string& path, const Options& options) -> string;  //"" or an error message
     auto stop(Stats& out) -> string;
     auto onInstruction(u64 address) -> void;
     auto onIcacheFill(u32 lineAddress) -> void;
@@ -1646,9 +1664,15 @@ struct CPU : Thread {
     auto flushAll() -> void;
     auto put(u32 a, u32 b, u32 typeAndCount) -> void;
     auto writeBuffer() -> void;
+    auto inWindow() const -> bool;
+    auto lineInRange(u32 lineAddress) const -> bool;
 
     std::FILE* file = nullptr;
     std::vector<u8> buffer;
+    std::vector<u8> ring;     //keepLast: the last records, oldest at ringNext once full
+    u64 ringNext = 0;
+    u64 ringUsed = 0;
+    Options options;
     u64 maxBytes = 0;
     bool failed = false;
     Stats stats;
