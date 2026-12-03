@@ -7,7 +7,8 @@
 //
 //File layout, all little-endian:
 //  header   "P64XTRC1", u32 version, u32 header bytes, u32 line count (512),
-//           u32 flags (bit 0: recompiler enabled), u64 CPU cycles at start,
+//           u32 flags (bit 0: recompiler enabled, 1: keepLast, 2: PC range,
+//           3: cycle window), u64 CPU cycles at start,
 //           u32 per icache line: physical address of its content (~0 = invalid)
 //  records  u32 a, u32 b, u32 typeAndCount (type in the top 4 bits)
 //Sequential KSEG0 instructions fold into [first, end) range records, and a range
@@ -27,15 +28,19 @@ auto CPU::ExecTrace::start(const string& path, const Options& opts) -> string {
   if(opts.cycleTo && opts.cycleFrom >= opts.cycleTo) return "the cycle window needs cycleFrom < cycleTo";
   if(opts.keepLast && opts.maxBytes) return "keepLast and maxBytes exclude each other";
   if(opts.keepLast && opts.keepLast < 12) return "keepLast must hold at least one 12-byte record";
+  if(opts.keepLast > maxKeepLast) return "keepLast must be at most 1 GiB";
+  ring.assign(opts.keepLast / 12 * 12, 0);
   file = std::fopen(path.data(), "wb");
-  if(!file) return {"cannot open CPU trace file: ", path};
+  if(!file) {
+    ring = {};
+    return {"cannot open CPU trace file: ", path};
+  }
   buffer.clear();
   buffer.reserve(bufferBytes + 12);
   stats = {};
   failed = false;
   options = opts;
   maxBytes = opts.maxBytes;
-  ring.assign(opts.keepLast / 12 * 12, 0);
   ringNext = 0;
   ringUsed = 0;
   runOpen = false;
@@ -71,10 +76,15 @@ auto CPU::ExecTrace::stop(Stats& out) -> string {
   if(!ring.empty()) {
     //oldest first: once the ring wrapped, its oldest record sits at ringNext
     u64 from = ringUsed == ring.size() ? ringNext : 0;
-    for(u64 n = 0; n < ringUsed; n++) buffer.push_back(ring[(from + n) % ring.size()]);
+    writeBuffer();
+    if(ringUsed == ring.size() && from) {
+      if(std::fwrite(ring.data() + from, 1, ring.size() - from, file) != ring.size() - from) failed = true;
+      if(std::fwrite(ring.data(), 1, from, file) != from) failed = true;
+    } else if(std::fwrite(ring.data(), 1, ringUsed, file) != ringUsed) {
+      failed = true;
+    }
     stats.records = ringUsed / 12;
-    ring.clear();
-    ring.shrink_to_fit();
+    ring = {};
   }
   //totals are written even past maxBytes, so a reader can tell a complete file
   //from a truncated one

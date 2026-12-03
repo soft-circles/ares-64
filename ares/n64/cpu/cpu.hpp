@@ -1634,6 +1634,7 @@ struct CPU : Thread {
     static constexpr u32 headerBytes = 8 + 4 * 4 + 8 + 512 * 4;
     static constexpr u32 countMask = 0x0fff'ffff;
     static constexpr u32 bufferBytes = 1 << 20;
+    static constexpr u64 maxKeepLast = 1ull << 30;
 
     struct Stats {
       u64 records = 0;

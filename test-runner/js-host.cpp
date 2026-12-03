@@ -361,11 +361,14 @@ auto js_cpuTraceStart(JSContext* c, JSValueConst, int argc, JSValueConst* argv) 
     };
     for(auto& field : fields) {
       JSValue v = JS_GetPropertyStr(c, argv[1], field.name);
-      int64_t n = 0;
-      bool bad = !JS_IsUndefined(v) && JS_ToInt64(c, &n, v) < 0;
+      if(JS_IsUndefined(v)) continue;
+      double n = 0;
+      bool bad = JS_ToFloat64(c, &n, v) < 0;
       JS_FreeValue(c, v);
       if(bad) return JS_EXCEPTION;
-      if(n < 0) return throwError(c, string{"cpuTraceStart: ", field.name, " must be >= 0"});
+      if(!(n >= 0 && n <= 9007199254740991.0 && n == (double)(u64)n)) {
+        return throwError(c, string{"cpuTraceStart: ", field.name, " must be a whole number >= 0"});
+      }
       *field.value = (u64)n;
     }
   }

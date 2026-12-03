@@ -316,13 +316,16 @@ its cache:
 
 | Option | Effect |
 | --- | --- |
-| `pcFrom`, `pcTo` | Record only instructions with `pcFrom <= pc < pcTo` (virtual), and the fills of the lines the range covers. Both or neither |
-| `cycleFrom`, `cycleTo` | Record only instructions and fills while the CPU cycle count, as `cpuCacheStats().cpuCycles` reports it, is in `[cycleFrom, cycleTo)`. Either bound may be left out |
-| `keepLast` | Keep only the last `keepLast` bytes of records in memory and write them at `cpuTraceStop()`, so a hang's last instructions survive a run of any length. Excludes `maxBytes` |
+| `pcFrom`, `pcTo` | Record only instructions with `pcFrom <= pc < pcTo` (virtual), and the fills of the lines the range covers, for a range within KSEG0 or KSEG1. `pcFrom` defaults to 0 and needs `pcTo` |
+| `cycleFrom`, `cycleTo` | Record only instructions and fills while the CPU cycle count is in `[cycleFrom, cycleTo)`. The count is `cpuCacheStats().cpuCycles` plus the cycles the core has not yet folded into it, at most one sync slice more. Either bound may be left out |
+| `keepLast` | Keep only the last `keepLast` bytes (at most 1 GiB, rounded down to whole 12-byte records) of records in memory and write them at `cpuTraceStop()`, so a hang's last instructions survive a run of any length. Nothing reaches the file before `cpuTraceStop()`, so stop the trace before `--timeout` ends the run. Excludes `maxBytes` |
 
-`skipped` counts the instructions a PC range or cycle window left out, and
-`dropped` the records `keepLast` overwrote. Frame records are kept whatever the
-filters. With `keepLast`, the header's icache content is from the start of the
+`skipped` counts the instructions a PC range or cycle window left out (fills
+they leave out are not counted), and `dropped` the records `keepLast`
+overwrote. With `keepLast`, `instructions`, `uncached` and `fills` still count
+the whole trace, not only the kept tail. Frame records are kept whatever the
+filters, 12 bytes a frame, which a small `keepLast` ring with a narrow PC range
+can fill with frames alone. Options must be whole numbers. With `keepLast`, the header's icache content is from the start of the
 trace, not from its first kept record, so such a trace cannot be replayed.
 
 ```js
