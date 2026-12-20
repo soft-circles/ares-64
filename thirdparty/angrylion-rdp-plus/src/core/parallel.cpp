@@ -17,10 +17,11 @@ class Parallel
     {
         if (num_workers == 0) {
             // auto-select number of workers based on the number of cores
-            m_num_workers = std::thread::hardware_concurrency();
-        } else {
-            m_num_workers = std::min(num_workers, PARALLEL_MAX_WORKERS);
+            num_workers = std::thread::hardware_concurrency();
         }
+        // the task bitmask and the per-worker RDP state hold at most PARALLEL_MAX_WORKERS
+        // workers, and hardware_concurrency() returns 0 when it cannot tell
+        m_num_workers = std::clamp(num_workers, 1u, PARALLEL_MAX_WORKERS);
 
         // mask for m_tasks_done when all workers have finished their task
         if (m_num_workers == PARALLEL_MAX_WORKERS) {
