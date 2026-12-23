@@ -92,6 +92,7 @@ auto nall::main(Arguments arguments) -> void {
       std::this_thread::sleep_for(std::chrono::milliseconds(250));
       if(finished.load()) return;
     }
+    if(finished.load()) return;
     print(stderr, "[ares-test] error: timeout after ", timeoutSeconds, "s (frame ",
           emulatorRunner.frame(), ")\n");
     fflush(stdout);

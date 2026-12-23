@@ -186,10 +186,11 @@ auto nall::main(Arguments arguments) -> void {
   if(saveFolder && emulatorRunner.saveMedium() != "none") {
     if(!saveFolder.endsWith("/")) saveFolder.append("/");
     if(!directory::create(saveFolder) && !directory::exists(saveFolder)) {
-      print(stderr, "[ares-embed] cannot create ", saveFolder, "\n");
+      print(stderr, "[ares-embed] cannot create ", saveFolder, "; the save will not be kept\n");
+    } else {
+      savePath = {saveFolder, emulatorRunner.saveMedium(), ".sav"};
+      loadSave();
     }
-    savePath = {saveFolder, emulatorRunner.saveMedium(), ".sav"};
-    loadSave();
   }
   std::thread(readCommands).detach();
 
