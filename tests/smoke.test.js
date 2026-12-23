@@ -31,6 +31,13 @@ assertThrows(() => ares.startAudio(), "startAudio() without a ROM should throw")
 assertThrows(() => ares.readRdram(0, 4), "readRdram() without a ROM should throw");
 assertThrows(() => ares.writeRdram(0, new ArrayBuffer(4)), "writeRdram() without a ROM should throw");
 
+// save memory access without a ROM must throw
+assertThrows(() => ares.saveMedium(), "saveMedium() without a ROM should throw");
+assertThrows(() => ares.readSave(), "readSave() without a ROM should throw");
+assertThrows(() => ares.writeSave(new ArrayBuffer(512)), "writeSave() without a ROM should throw");
+assertThrows(() => ares.writeSave("/nonexistent/save.eeprom"), "writeSave() of a missing file should throw");
+assertThrows(() => ares.wipeSave(), "wipeSave() without a ROM should throw");
+
 // controller object shape
 const p1 = ares.controller(1);
 p1.hold("A").release("A").stick(0.5, -0.5).clear();

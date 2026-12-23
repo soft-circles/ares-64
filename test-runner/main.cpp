@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using namespace nall;
@@ -35,6 +36,12 @@ auto usage() -> void {
         "Script args after the script path are exposed as the ares.args array.\n"
         "ISViewer text (libdragon debugf / libultra osSyncPrintf) is echoed to stdout\n"
         "and queryable via ares.log() / ares.waitLog(marker, maxSeconds).\n");
+}
+
+string workDir;
+
+auto removeWorkDir() -> void {
+  if(workDir) directory::remove(workDir);
 }
 
 }  //namespace
@@ -57,11 +64,17 @@ auto nall::main(Arguments arguments) -> void {
   std::vector<string> scriptArgs;
   while(arguments) scriptArgs.push_back(arguments.take());
 
-  //keep mia's system/save files out of the user's home and the ROM directory
-  string workDir = {Path::temporary(), "ares-test/"};
-  directory::create(workDir);
-  mia::setHomeLocation([workDir]() -> string { return workDir; });
-  mia::setSaveLocation([workDir]() -> string { return {workDir, "Saves/"}; });
+  //keep mia's system/save files out of the user's home and the ROM directory, and
+  //out of other runs: a run never sees another's saves
+  string pattern = {Path::temporary(), "ares-test-XXXXXX"};
+  if(!::mkdtemp(pattern.get())) {
+    print(stderr, "[ares-test] error: cannot create a work directory\n");
+    ::exit(2);
+  }
+  workDir = {pattern, "/"};
+  std::atexit(removeWorkDir);
+  mia::setHomeLocation([]() -> string { return workDir; });
+  mia::setSaveLocation([]() -> string { return {workDir, "Saves/"}; });
 
   ares::platform = &emulatorRunner;
 
@@ -83,6 +96,7 @@ auto nall::main(Arguments arguments) -> void {
           emulatorRunner.frame(), ")\n");
     fflush(stdout);
     fflush(stderr);
+    removeWorkDir();
     ::_exit(2);
   }).detach();
 

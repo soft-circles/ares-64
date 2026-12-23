@@ -1166,6 +1166,45 @@ auto js_writeRdram(JSContext* c, JSValueConst, int argc, JSValueConst* argv) -> 
   return JS_UNDEFINED;
 }
 
+//saveMedium() — the save memory the ROM's header declares: "none", "eeprom4k",
+//"eeprom16k", "sram256k", "sram768k", "sram1m" or "flashram".
+auto js_saveMedium(JSContext* c, JSValueConst, int, JSValueConst*) -> JSValue {
+  if(!emulatorRunner.loaded()) return throwError(c, "no ROM loaded");
+  return JS_NewString(c, emulatorRunner.saveMedium());
+}
+
+//readSave() — the cartridge's save memory, as an ares save file holds it.
+//A pure read, allowed inside callbacks.
+auto js_readSave(JSContext* c, JSValueConst, int, JSValueConst*) -> JSValue {
+  std::vector<u8> bytes;
+  if(auto error = emulatorRunner.readSave(bytes)) return throwError(c, error);
+  return JS_NewArrayBufferCopy(c, bytes.data(), bytes.size());
+}
+
+//writeSave(data) — replaces the cartridge's save memory with an ArrayBuffer, or
+//with the file at a path, of the medium's whole size. Advances nothing.
+auto js_writeSave(JSContext* c, JSValueConst, int argc, JSValueConst* argv) -> JSValue {
+  if(argc < 1) return throwError(c, "writeSave(data) requires an ArrayBuffer or a path");
+  if(JS_IsString(argv[0])) {
+    string path = jsStr(c, argv[0]);
+    if(!file::exists(path)) return throwError(c, {"no such file: ", path});
+    auto data = file::read(path);
+    if(auto error = emulatorRunner.writeSave(data.data(), data.size())) return throwError(c, error);
+    return JS_UNDEFINED;
+  }
+  size_t size = 0;
+  u8* bytes = JS_GetArrayBuffer(c, &size, argv[0]);
+  if(!bytes) return JS_EXCEPTION;
+  if(auto error = emulatorRunner.writeSave(bytes, (u32)size)) return throwError(c, error);
+  return JS_UNDEFINED;
+}
+
+//wipeSave() — blanks the cartridge's save memory to 0xff, as a new cartridge.
+auto js_wipeSave(JSContext* c, JSValueConst, int, JSValueConst*) -> JSValue {
+  if(auto error = emulatorRunner.wipeSave()) return throwError(c, error);
+  return JS_UNDEFINED;
+}
+
 auto js_loadImage(JSContext* c, JSValueConst, int argc, JSValueConst* argv) -> JSValue {
   if(argc < 1) return throwError(c, "loadImage(path) requires a path");
   ImagePixels image;
@@ -1365,6 +1404,10 @@ auto jsHostInit(const std::vector<string>& scriptArgs) -> bool {
   setFn(g_ctx, ares, "depthBuffer", js_depthBuffer, 3);
   setFn(g_ctx, ares, "readRdram", js_readRdram, 2);
   setFn(g_ctx, ares, "writeRdram", js_writeRdram, 2);
+  setFn(g_ctx, ares, "saveMedium", js_saveMedium, 0);
+  setFn(g_ctx, ares, "readSave", js_readSave, 0);
+  setFn(g_ctx, ares, "writeSave", js_writeSave, 1);
+  setFn(g_ctx, ares, "wipeSave", js_wipeSave, 0);
   setFn(g_ctx, ares, "startAudio", js_startAudio, 1);
   setFn(g_ctx, ares, "stopAudio", js_stopAudio, 0);
   setFn(g_ctx, ares, "loadAudio", js_loadAudio, 1);

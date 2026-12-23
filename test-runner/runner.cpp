@@ -277,6 +277,57 @@ auto EmulatorRunner::writeRdram(u32 address, const u8* data, u32 size) -> string
   return "";
 }
 
+//--- cartridge save memory -------------------------------------------------
+
+namespace {
+
+//the save memory mia allocated from the ROM's header, or null when it declares none
+auto saveMemory() -> ares::Nintendo64::Memory::Writable* {
+  auto& cartridge = ares::Nintendo64::cartridge;
+  if(cartridge.eeprom) return &cartridge.eeprom;
+  if(cartridge.ram) return &cartridge.ram;
+  if(cartridge.flash) return &cartridge.flash;
+  return nullptr;
+}
+
+}  //namespace
+
+auto EmulatorRunner::saveMedium() const -> string {
+  if(!root) return "none";
+  auto& cartridge = ares::Nintendo64::cartridge;
+  if(cartridge.eeprom) return cartridge.eeprom.size <= 512 ? "eeprom4k" : "eeprom16k";
+  if(cartridge.ram) return cartridge.ram.size <= 32_KiB ? "sram256k" : cartridge.ram.size <= 96_KiB ? "sram768k" : "sram1m";
+  if(cartridge.flash) return "flashram";
+  return "none";
+}
+
+auto EmulatorRunner::readSave(std::vector<u8>& out) -> string {
+  if(!root) return "no ROM loaded";
+  auto memory = saveMemory();
+  if(!memory) return "the ROM's header declares no save memory";
+  auto fp = vfs::memory::create(memory->size);
+  memory->save(fp);
+  out.assign(fp->data(), fp->data() + memory->size);
+  return "";
+}
+
+auto EmulatorRunner::writeSave(const u8* data, u32 size) -> string {
+  if(!root) return "no ROM loaded";
+  auto memory = saveMemory();
+  if(!memory) return "the ROM's header declares no save memory";
+  if(size != memory->size) return {"the ", saveMedium(), " save memory holds ", memory->size, " bytes, not ", size};
+  memory->load(vfs::memory::open({data, size}));
+  return "";
+}
+
+auto EmulatorRunner::wipeSave() -> string {
+  if(!root) return "no ROM loaded";
+  auto memory = saveMemory();
+  if(!memory) return "the ROM's header declares no save memory";
+  memory->fill(~0);
+  return "";
+}
+
 auto EmulatorRunner::depthBuffer(u32 bufferWidth, u32 bufferHeight, u32 x, u32 y, u32 w, u32 h,
                                  DepthResult& out) -> string {
   if(!root) return "no ROM loaded";
