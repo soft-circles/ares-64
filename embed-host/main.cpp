@@ -1,6 +1,6 @@
 //ares-embed: runs the N64 core headless behind the Odin64 editor's N64 tab.
 //
-//  ares-embed [--parallel] <rom.z64> <frames-file>
+//  ares-embed [--parallel] [--saves <folder>] <rom.z64> <frames-file>
 //
 //It reuses ares-test's EmulatorRunner (angrylion software RDP, no window, no GPU) and paces the core to the
 //system's refresh rate on this thread. angrylion renders on this thread too unless --parallel is given. Every
@@ -13,6 +13,11 @@
 //  scene <path>   writes the file at path into the ROM's preview mailbox
 //  pause | resume | quit
 //The ROM's ISViewer log goes to stdout; diagnostics go to stderr.
+//
+//With --saves, the cartridge's save memory lives in <folder>/<medium>.sav, the medium named as saveMedium() names it
+//("eeprom4k", "sram256k", "flashram", ...): read at boot, and written whenever it has changed, checked once a second,
+//and at quit, so a launch with the same folder boots with the last one's save. A file of the wrong size is left
+//alone until the ROM writes its save. Without --saves, every launch starts with a blank save and keeps none.
 //
 //The preview mailbox is a 16-byte-aligned block in the ROM's RDRAM, found by its signature, so no ELF is needed:
 //
@@ -99,6 +104,33 @@ auto writeWord(u32 address, u32 value) -> void {
 u32 mailbox = 0;
 u32 mailboxSequence = 0;
 
+string savePath;
+std::vector<u8> savedBytes;
+
+auto loadSave() -> void {
+  if(file::exists(savePath)) {
+    auto data = file::read(savePath);
+    if(auto error = emulatorRunner.writeSave(data.data(), data.size())) {
+      print(stderr, "[ares-embed] ignoring ", savePath, ": ", error, "\n");
+    }
+  }
+  emulatorRunner.readSave(savedBytes);
+}
+
+//writes the save memory to savePath when it differs from what was last read or written there; a temporary file and a
+//rename keep a launch from finding half a save
+auto storeSave() -> void {
+  if(!savePath) return;
+  std::vector<u8> bytes;
+  if(emulatorRunner.readSave(bytes) || bytes == savedBytes) return;
+  string temporary = {savePath, ".tmp"};
+  if(!file::write(temporary, {bytes.data(), bytes.size()}) || ::rename(temporary.data(), savePath.data()) != 0) {
+    print(stderr, "[ares-embed] cannot write ", savePath, "\n");
+    return;
+  }
+  savedBytes = bytes;
+}
+
 auto pushScene(const string& path) -> void {
   if(!file::exists(path)) { print(stderr, "[ares-embed] cannot read ", path, "\n"); return; }
   auto data = file::read(path);
@@ -122,9 +154,11 @@ auto pushScene(const string& path) -> void {
 auto nall::main(Arguments arguments) -> void {
   ares::Memory::FixedAllocator::get();
   bool parallel = arguments.take("--parallel");
+  string saveFolder;
+  arguments.take("--saves", saveFolder);
   string romPath = arguments.take();
   string framesPath = arguments.take();
-  if(!romPath || !framesPath) { print(stderr, "usage: ares-embed [--parallel] <rom.z64> <frames-file>\n"); ::exit(2); }
+  if(!romPath || !framesPath) { print(stderr, "usage: ares-embed [--parallel] [--saves <folder>] <rom.z64> <frames-file>\n"); ::exit(2); }
 
   int fd = ::open(framesPath.data(), O_RDWR | O_CREAT, 0644);
   if(fd < 0 || ::ftruncate(fd, FileSize) != 0) { print(stderr, "[ares-embed] cannot open ", framesPath, "\n"); ::exit(2); }
@@ -149,6 +183,14 @@ auto nall::main(Arguments arguments) -> void {
     directory::remove(workDir);
     ::_exit(1);
   }
+  if(saveFolder && emulatorRunner.saveMedium() != "none") {
+    if(!saveFolder.endsWith("/")) saveFolder.append("/");
+    if(!directory::create(saveFolder) && !directory::exists(saveFolder)) {
+      print(stderr, "[ares-embed] cannot create ", saveFolder, "\n");
+    }
+    savePath = {saveFolder, emulatorRunner.saveMedium(), ".sav"};
+    loadSave();
+  }
   std::thread(readCommands).detach();
 
   using clock = std::chrono::steady_clock;
@@ -164,6 +206,7 @@ auto nall::main(Arguments arguments) -> void {
     { std::lock_guard<std::mutex> lock(commandMutex); pending.swap(commands); }
     for(auto& command : pending) {
       if(command == "quit") {
+        storeSave();
         emulatorRunner.closeRom();
         directory::remove(workDir);
         fflush(stdout);
@@ -193,6 +236,7 @@ auto nall::main(Arguments arguments) -> void {
       header[4] = (u32)(fps * 100);
       windowStart = now;
       windowFrames = 0;
+      storeSave();
     }
     next += period;
     if(next > now) std::this_thread::sleep_until(next);
