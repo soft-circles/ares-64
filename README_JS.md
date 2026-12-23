@@ -120,6 +120,10 @@ const press = (btn) => { p1.hold(btn); ares.waitVI(); p1.release(btn); ares.wait
 | `depthBuffer(width, height, options?)` | Read the RDP's current depth image → **depth object**. A pure read, allowed inside callbacks |
 | `readRdram(address, length)` | Read guest memory as the CPU sees it, through its data cache → `ArrayBuffer`. `address` is physical or KSEG0/KSEG1. A pure read, allowed inside callbacks |
 | `writeRdram(address, data)` | Write an `ArrayBuffer` into guest memory through the CPU's data cache, so the ROM reads the new bytes even from a cached line. Advances nothing |
+| `saveMedium()` | The save memory the ROM's header declares → `"none"`, `"eeprom4k"`, `"eeprom16k"`, `"sram256k"`, `"sram768k"`, `"sram1m"` or `"flashram"` |
+| `readSave()` | The cartridge's save memory, in the byte order of an ares save file → `ArrayBuffer`. A pure read, allowed inside callbacks |
+| `writeSave(data)` | Replace the save memory with an `ArrayBuffer`, or the file at a path, of the medium's whole size. Advances nothing; call it after `loadRom` and before the first wait to seed the save the ROM boots with |
+| `wipeSave()` | Blank the save memory to `0xff`, as a new cartridge |
 | `startAudio(rate?)` | Begin recording. Default records at the AI output rate the game programmed; pass e.g. `48000` to force a rate |
 | `stopAudio()` | Stop recording → **audio object** |
 | `loadAudio(path)` | Load a 16-bit PCM WAV → **audio object** |
@@ -485,3 +489,7 @@ the container and in CI.
   with a clear error instead of hanging.
 * **The ISViewer channel needs the ROM to use it** (`debug_init_isviewer()` in
   libdragon). Some ROMs also require `setHomebrew(true)`.
+* **Saves never touch the disk.** Each run works in its own temporary folder, and
+  `loadRom` starts the save memory blank, so no run or ROM sees another's save.
+  The save survives `reset()` and is lost at `closeRom()`; keep it with
+  `readSave()` and seed it back with `writeSave()`.

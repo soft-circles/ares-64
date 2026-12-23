@@ -91,6 +91,19 @@ struct EmulatorRunner : ares::Platform {
   auto readRdram(u32 address, u32 size, std::vector<u8>& out) -> nall::string;
   auto writeRdram(u32 address, const u8* data, u32 size) -> nall::string;
 
+  //--- cartridge save memory -----------------------------------------------
+  //The save memory the ROM's header declares (EEPROM, SRAM or FlashRAM), in the
+  //byte order of an ares save file. loadRom starts it blank (0xff) and nothing
+  //here reads or writes save files on its own: a host that keeps saves stores
+  //readSave() and seeds it back with writeSave(). None of these advance emulation.
+  //saveMedium() names it as Odin64's project file does: "none", "eeprom4k",
+  //"eeprom16k", "sram256k", "sram768k", "sram1m" or "flashram".
+  auto saveMedium() const -> nall::string;
+  auto readSave(std::vector<u8>& out) -> nall::string;
+  //size must be the medium's whole size
+  auto writeSave(const u8* data, u32 size) -> nall::string;
+  auto wipeSave() -> nall::string;
+
   struct AudioRecording {
     u32 frequency = 0;
     std::vector<s16> left, right;
