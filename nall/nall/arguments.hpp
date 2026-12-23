@@ -63,8 +63,9 @@ inline auto Arguments::construct() -> void {
   for(auto& argument : arguments) {
     argument = directory::resolveSymLink(argument);
     if(directory::exists(argument)) {
-      argument.transform("\\", "/").trimRight("/").append("/");
-      argument = Path::real(argument);
+      //Path::real() names the folder holding its argument, so name the folder itself as a file is named below
+      argument.transform("\\", "/").trimRight("/");
+      argument = argument ? string{Path::real(argument), Location::file(argument), "/"} : string{"/"};
     }
     else if(file::exists(argument)) {
       argument.transform("\\", "/").trimRight("/");
