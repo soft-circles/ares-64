@@ -33,9 +33,11 @@ namespace nall::recompiler {
       sljit_set_label(entry, sljit_emit_label(compiler));
     }
 
-    auto endFunction() -> u8* {
-      u8* code = (u8*)sljit_generate_code(compiler, 0, &allocator);
-      allocator.reserve(sljit_get_generated_code_size(compiler));
+    auto endFunction() -> u8* { return endFunction(allocator); }
+
+    auto endFunction(bump_allocator& target) -> u8* {
+      u8* code = (u8*)sljit_generate_code(compiler, 0, &target);
+      target.reserve(sljit_get_generated_code_size(compiler));
       resetCompiler();
       return code;
     }

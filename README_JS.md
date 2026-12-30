@@ -340,9 +340,10 @@ ares.waitFrames(10);
 console.log(ares.cpuTraceStop());
 ```
 
-Tracing compiles a call before every instruction into the recompiler, which
-moves emulated timing: a traced run under the recompiler is close to the
-interpreter's timing, not to an untraced run's.
+Tracing does not move emulated timing: a traced run has the same cycle counts,
+cache counters and ROM log as an untraced run of the same CPU executor, wherever
+the trace starts and stops. `tests/trace-timing.sh` checks that on a ROM. The
+recompiler's timing still differs from the interpreter's.
 
 File format, all little-endian. A 2080-byte header: magic `P64XTRC1`, `u32`
 version (1), `u32` header size, `u32` line count (512), `u32` flags (bit 0:

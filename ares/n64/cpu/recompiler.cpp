@@ -221,6 +221,15 @@ Invalidation is section-based but line-aware:
 
 This keeps write-side invalidation cheap (since it is bound to memory writes that
 are extremely common) and moves cleanup work to lookup time.
+
+Hooked code
+-----------
+The CPU trace, the profiler and the instruction tracer need a call before every
+instruction and at every I-cache fill. While one is active, hookedCode() compiles
+each block it runs a second time with those calls in it, into its own allocator.
+The hooked copy charges the same cycles at the same places, and the blocks
+themselves, their allocator and their order of compilation stay as they were:
+all three decide emulated timing, so none may depend on whether a trace runs.
 */
 
 auto CPU::Recompiler::computeStateKey() const -> u64 {
@@ -458,7 +467,7 @@ auto endsBlockAfterDelaySlot(ares::Nintendo64::CPU::OpInfo info) -> bool {
 // - classify internal/external conditional edges,
 // - collect internal JIT entry targets and alias addresses.
 auto buildEmitPlan(ares::Nintendo64::CPU::Recompiler& recompiler, u64 vaddr, u32 address,
-                   std::vector<u32>& aliasAddresses) -> EmitPlan {
+                   std::vector<u32>& aliasAddresses, const std::vector<u32>* source) -> EmitPlan {
   EmitPlan plan = {};
   plan.startAddress = address;
   plan.startSection = recompiler.sectionIndex(address);
@@ -476,7 +485,9 @@ auto buildEmitPlan(ares::Nintendo64::CPU::Recompiler& recompiler, u64 vaddr, u32
       if(recompiler.sectionIndex(currentAddress) != plan.startSection) break;
       if(!plan.instructions.empty() && GDB::server.hasBreakpointAt(u32(currentVaddr))) break;
       u32 fetchAddress = currentAddress ^ (recompiler.emitStateKey.reverseEndian() ? 4 : 0);
-      u32 instruction = bus.read<Word>(fetchAddress, thread, RBusDevice::ARES_JIT);
+      if(source && plan.instructions.size() == source->size()) break;
+      u32 instruction = source ? (*source)[plan.instructions.size()]
+                               : (u32)bus.read<Word>(fetchAddress, thread, RBusDevice::ARES_JIT);
       auto info = recompiler.self.decoderEXECUTEInfo(instruction);
       // Materialize one prepass record per guest instruction.
       EmitPlannedInstruction pi;
@@ -558,13 +569,37 @@ auto buildEmitPlan(ares::Nintendo64::CPU::Recompiler& recompiler, u64 vaddr, u32
 
 }
 
-auto CPU::Recompiler::emit(u64 vaddr, u32 address, u64 stateKey) -> Block* {
+//The hooked twin of a block's code, compiled the first time it runs hooked.
+auto CPU::Recompiler::hookedCode(u8* code) -> u8* {
+  auto found = hookSources.find(code);
+  if(found == hookSources.end()) return code;
+  auto& source = found->second;
+  if(source.hooked) return source.hooked;
+
+  if(!hookedAllocator && !hookedAllocator.resize(63_MiB, bump_allocator::executable)) {
+    print("CPU JIT: no memory for hooked code; the CPU trace, profiler and tracer miss recompiled code\n");
+    runHooked = false;
+    return code;
+  }
+  if(hookedAllocator.available() < 1_MiB) {
+    hookedAllocator.release();
+    for(auto& [key, other] : hookSources) other.hooked = nullptr;
+  }
+  callInstructionPrologue = true;
+  emit(source.vaddr, source.address, source.stateKey, &source);
+  callInstructionPrologue = false;
+  memory::jitprotect(true);
+  return source.hooked ? source.hooked : code;
+}
+
+//With hookSource, compiles that block's hooked code into it and returns nullptr.
+auto CPU::Recompiler::emit(u64 vaddr, u32 address, u64 stateKey, HookSource* hookSource) -> Block* {
   // Phase 0: initialize emit state and clear temporary outputs.
   emitStateKey = stateKey;
   emitStateKeyChanged = false;
   emitAllocatorFlushed = false;
   emitAliasAddresses.clear();
-  if(unlikely(allocator.available() < 1_MiB)) {
+  if(!hookSource && unlikely(allocator.available() < 1_MiB)) {
     print("CPU JIT: flushing all blocks\n");
     allocator.release();
     reset();
@@ -579,13 +614,14 @@ auto CPU::Recompiler::emit(u64 vaddr, u32 address, u64 stateKey) -> Block* {
     || (Model::Aleck64() && icacheTag > 0xbfff'ffffu && icacheBurstHi <= 0xc07f'ffffu);
   if(!icacheBurstOk) return nullptr;
 
-  if(!self.icache.coherent(vaddr, address)) {
+  if(!hookSource && !self.icache.coherent(vaddr, address)) {
     // Fallback to interpreter path if the first line is already incoherent.
     return nullptr;
   }
 
   // Phase 2: prepass planning (window + edge classification + alias list).
-  auto plan = buildEmitPlan(*this, vaddr, address, emitAliasAddresses);
+  auto plan = buildEmitPlan(*this, vaddr, address, emitAliasAddresses,
+                            hookSource ? &hookSource->instructions : nullptr);
   if(plan.instructions.empty()) return nullptr;
 
   u32 startAddress = plan.startAddress;
@@ -722,16 +758,16 @@ auto CPU::Recompiler::emit(u64 vaddr, u32 address, u64 stateKey) -> Block* {
 
 #if ARES_DEBUG_TOOLS
     if(callInstructionPrologue) {
-      // Optional debugger/profiler instruction hook.
-      flushDeferredCycles();
-      callf(&CPU::instructionPrologue, imm64(ii.vaddr), imm(instruction));
+      // Debugger/profiler/tracer instruction hook. Passes the deferred cycles
+      // instead of flushing them, which would move the block's sync points.
+      callf(&CPU::recompiledPrologue, imm64(ii.vaddr), imm(instruction), imm(emitDeferredCycles));
     }
 #endif
 
     if(firstInstruction || (ii.vaddr & 0x1f) == 0) {
       // Keep icache tag/coherency checks in sync with interpreter behavior.
       flushDeferredCycles();
-      if(!self.icache.coherent(ii.vaddr, ii.address)) {
+      if(!hookSource && !self.icache.coherent(ii.vaddr, ii.address)) {
         resetCompiler();
         return nullptr;
       }
@@ -823,16 +859,18 @@ auto CPU::Recompiler::emit(u64 vaddr, u32 address, u64 stateKey) -> Block* {
       const u32 burst = (slow.icachePaddr & ~0xfffu) | ((lineIndex << 5) & 0xfe0u);
       const u32 tagKey = (slow.icachePaddr & ~0xfffu) | 1u;
       const bool sdram = Model::Aleck64() && burst > 0xbfff'ffffu;
-      // The inline fill below bypasses Line::fill, so while the profiler (or
-      // tracer) hook is compiled in, take the call instead: that is where icache
-      // fills are recorded. updatePrologueHook() resets the recompiler on toggle.
-      if(!emitStateKey.rdramMapIdentity() || callInstructionPrologue
+      if(!emitStateKey.rdramMapIdentity()
          || (!sdram && burst + 0x1f >= rdram.ram.size)) {
         callf(&CPU::icacheFillLine, imm64(slow.vaddr), imm(slow.icachePaddr));
       } else {
         const sljit_sw ramDataField = sdram ? (sljit_sw)(uintptr_t)&aleck64.sdram.data
                                              : (sljit_sw)(uintptr_t)&rdram.ram.data;
         const u32 ramByteOff = sdram ? (burst & 0xffffffu) : burst;
+        // The inline fill bypasses Line::fill, which records fills: hooked code
+        // reports them itself.
+        if(callInstructionPrologue) {
+          callf(&CPU::icacheInlineFillBegin, imm64(slow.vaddr), imm(slow.icachePaddr));
+        }
         if(system.homebrewMode) {
           add64(ProfileIcacheMissesMem, ProfileIcacheMissesMem, imm(1));
           if(!sdram) add64(mem0(RdramRbusIcacheReadsAddr), mem0(RdramRbusIcacheReadsAddr), imm(ICache));
@@ -842,6 +880,9 @@ auto CPU::Recompiler::emit(u64 vaddr, u32 address, u64 stateKey) -> Block* {
         mov64(reg(1), mem0(ramDataField));
         mov128(IcacheLineWordsMem(lineIndex, 0x00), mem(reg(1), sljit_sw(ramByteOff + 0x00)));
         mov128(IcacheLineWordsMem(lineIndex, 0x10), mem(reg(1), sljit_sw(ramByteOff + 0x10)));
+        if(callInstructionPrologue) {
+          callf(&CPU::icacheInlineFillEnd, imm64(slow.vaddr), imm(slow.icachePaddr));
+        }
       }
     } else {
       // Generic opcode slow path.
@@ -862,6 +903,11 @@ auto CPU::Recompiler::emit(u64 vaddr, u32 address, u64 stateKey) -> Block* {
   }
 
   memory::jitprotect(false);
+  if(hookSource) {
+    hookSource->hooked = endFunction(hookedAllocator);
+    return nullptr;
+  }
+
   // Phase 6: publish block metadata.
   auto block = (Block*)allocator.acquire(sizeof(Block));
   block->code = endFunction();
@@ -871,6 +917,13 @@ auto CPU::Recompiler::emit(u64 vaddr, u32 address, u64 stateKey) -> Block* {
   block->startAddress = startAddress;
   block->endAddress = windowEndAddress;
   block->sectionDirty = sectionDirty.data() + startSection;
+
+#if ARES_DEBUG_TOOLS
+  HookSource source{plan.startVaddr, startAddress, stateKey};
+  source.instructions.reserve(plan.instructions.size());
+  for(auto& instruction : plan.instructions) source.instructions.push_back(instruction.instruction);
+  hookSources.insert_or_assign(block->code, std::move(source));
+#endif
 
   return block;
 }
