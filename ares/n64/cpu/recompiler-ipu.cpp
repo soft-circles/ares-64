@@ -308,8 +308,7 @@ auto CPU::Recompiler::jitMemoryOpcode(u32 instruction, u32 size, u32 mode,
     }
 
     //per-byte dirty tracking: homebrew mode wants it for its own checks, and the
-    //profiler needs it for cache-line utilisation (its prologue hook forces a
-    //recompile when toggled, so this decision is refreshed with it)
+    //profiler needs it for cache-line utilisation, in the hooked code it runs
     if(system.homebrewMode || callInstructionPrologue) {
       add64(reg(4), mem(Rs), imm(i16));
       and32(reg(4), reg(4), imm(0x0f));

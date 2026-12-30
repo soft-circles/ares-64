@@ -212,11 +212,31 @@ auto CPU::instructionPrologue(u64 address, u32 instruction) -> void {
 #endif
 }
 
+//The prologue as hooked recompiled code calls it. The block has not charged
+//deferredCycles yet and must not do so early, or tracing would move emulated
+//time: show them to the hooks only.
+auto CPU::recompiledPrologue(u64 address, u32 instruction, u32 deferredCycles) -> void {
+  Thread::clock += deferredCycles;
+  instructionPrologue(address, instruction);
+  Thread::clock -= deferredCycles;
+}
+
 auto CPU::icacheFillLine(u64 vaddr, u32 paddr) -> void {
-  //the recompiler's out-of-line refill: count it like the inline refill does,
-  //or misses vanish from the counters whenever the prologue hook is compiled in
+  //the recompiler's out-of-line refill: count it like the inline refill does
   if(system.homebrewMode) profile.icacheMisses++;
   icache.line(vaddr).fill(paddr, *this);
+}
+
+//What Line::fill reports to the profiler and the tracer, called by hooked
+//recompiled code around its inline refill.
+auto CPU::icacheInlineFillBegin(u64 vaddr, u32 paddr) -> void {
+  icache.line(vaddr).profileFill(paddr & ~0x0000'0fffu, *this);
+}
+
+auto CPU::icacheInlineFillEnd(u64 vaddr, u32 paddr) -> void {
+  auto& line = icache.line(vaddr);
+  profileBusAccess(false, paddr & ~0x0000'0fffu | line.index, ICache);
+  profileCacheContent(line.eventId, line.words, 8);
 }
 
 template<bool Recompiled>

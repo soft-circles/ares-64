@@ -54,9 +54,12 @@ struct CPU : Thread {
   template<bool Recompiled> auto instructionEpilogue() -> void;
   auto raiseCoprocessor1Exception() -> void;
   auto icacheFillLine(u64 vaddr, u32 paddr) -> void;
+  auto recompiledPrologue(u64 address, u32 instruction, u32 deferredCycles) -> void;
+  auto icacheInlineFillBegin(u64 vaddr, u32 paddr) -> void;
+  auto icacheInlineFillEnd(u64 vaddr, u32 paddr) -> void;
 
-  //profiler.cpp: recompute whether the per-instruction prologue hook must be
-  //emitted by the JIT (needed by the instruction tracer and/or the profiler).
+  //profiler.cpp: recompute whether the JIT must run the code that calls the
+  //per-instruction prologue hook (needed by the instruction tracer and/or the profiler).
   auto updatePrologueHook() -> void;
 
   auto power(bool reset) -> void;
@@ -212,13 +215,7 @@ struct CPU : Thread {
 
       auto fill(u32 paddr, CPU& cpu) -> void {
         const u32 tag = paddr & ~0x0000'0fffu;
-        profileEvict(cpu);  //the content being replaced
-        eventId = cpu.profileCacheFill(Profiler::CacheIFill, tag | index);
-#if ARES_DEBUG_TOOLS
-        //the instruction whose fetch caused this fill was already announced
-        //to the profiler (the JIT runs the prologue before its line check)
-        executed = cpu.profiler.takePendingExec(tag | index);
-#endif
+        profileFill(tag, cpu);
         cpu.step(48 * 2);
         tagKey = tag;
         setValid(true);
@@ -233,6 +230,17 @@ struct CPU : Thread {
       }
 
       auto read(u32 paddr) const -> u32 { return words[paddr >> 2 & 7]; }
+
+      //announce a fill to the profiler and the tracer, before it changes the line
+      auto profileFill(u32 tag, CPU& cpu) -> void {
+        profileEvict(cpu);  //the content being replaced
+        eventId = cpu.profileCacheFill(Profiler::CacheIFill, tag | index);
+#if ARES_DEBUG_TOOLS
+        //the instruction whose fetch caused this fill was already announced
+        //to the profiler (the JIT runs the prologue before its line check)
+        executed = cpu.profiler.takePendingExec(tag | index);
+#endif
+      }
 
       //profiler: close the line's fill event with what was executed out of it
       auto profileEvict(CPU& cpu) -> void {
@@ -1117,7 +1125,11 @@ struct CPU : Thread {
     struct Block {
       auto execute(CPU& self) -> void {
         self.recompiler.activeBlock = this;
-        ((void (*)(CPU*, r64*, r64*))code)(&self, &self.ipu.r[16], &self.fpu.r[16]);
+        auto entry = code;
+#if ARES_DEBUG_TOOLS
+        if(unlikely(self.recompiler.runHooked)) entry = self.recompiler.hookedCode(code);
+#endif
+        ((void (*)(CPU*, r64*, r64*))entry)(&self, &self.ipu.r[16], &self.fpu.r[16]);
       }
 
       u8* code = nullptr;
@@ -1147,6 +1159,16 @@ struct CPU : Thread {
       u32 icachePaddr = 0;
     };
 
+    //What emit() compiled a block from, so hookedCode() can compile the same
+    //guest window again with the instruction hook in it.
+    struct HookSource {
+      u64 vaddr = 0;
+      u32 address = 0;
+      u64 stateKey = 0;
+      std::vector<u32> instructions;
+      u8* hooked = nullptr;
+    };
+
     enum class EmitPcMode : bool { JitTime, Runtime };
     enum class EmitExecuteResult : u8 { Linear, MayBranch, MayFault };
 
@@ -1156,6 +1178,10 @@ struct CPU : Thread {
       std::ranges::fill(sections, nullptr);
       std::ranges::fill(sectionDirty, 0);
       activeBlock = nullptr;
+#if ARES_DEBUG_TOOLS
+      hookSources.clear();
+      hookedAllocator.release();
+#endif
     }
 
     auto isRdramAddress(u32 address) const -> bool {
@@ -1246,7 +1272,8 @@ struct CPU : Thread {
     auto deferSlowPath(sljit_jump* enter, u32 instruction) -> void;
     auto deferSlowPath(std::initializer_list<sljit_jump*> enters, u32 instruction) -> void;
     auto deferSlowPathCacheMiss(sljit_jump* enter, u32 paddr) -> void;
-    auto emit(u64 vaddr, u32 address, u64 stateKey) -> Block*;
+    auto emit(u64 vaddr, u32 address, u64 stateKey, HookSource* hookSource = nullptr) -> Block*;
+    auto hookedCode(u8* code) -> u8*;
     auto emitZeroClear(u32 n) -> void;
     enum JitMemoryOpcodeMode : u32 {
       SignExtend = 1 << 0,
@@ -1268,7 +1295,8 @@ struct CPU : Thread {
     auto emitCOP2(u32 instruction) -> EmitExecuteResult;
 
     bool enabled = false;
-    bool callInstructionPrologue = false;
+    bool runHooked = false;                //execute each block's hooked code
+    bool callInstructionPrologue = false;  //emit() is compiling hooked code
     bool emitSlowPathSection = false;
     bool emitPipelineSetupDone = false;
     bool emitCallfSetupDone = false;
@@ -1283,6 +1311,8 @@ struct CPU : Thread {
     u32 emitFpuSaveMxcsr = 0;
     Block* activeBlock = nullptr;
     bump_allocator allocator;
+    bump_allocator hookedAllocator;
+    std::unordered_map<u8*, HookSource> hookSources;  //keyed by the block's unhooked code
     std::vector<u32> emitAliasAddresses;
     std::vector<SlowPath> slowPaths;
     std::vector<Section*> sections;

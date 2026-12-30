@@ -2,8 +2,9 @@
 //cpu.hpp). While active, every executed instruction is announced from the
 //instruction prologue and every icache fill from Line::fill (via
 //profileCacheFill). The interpreter always runs the prologue; the recompiler
-//compiles it in because updatePrologueHook() asks for it while tracing, and it
-//then refills lines out of line through Line::fill as well.
+//runs a second copy of each block while tracing, which calls the prologue and
+//announces its inline refills but charges cycles exactly as the block does
+//(Recompiler::hookedCode), so a traced run keeps an untraced run's timing.
 //
 //File layout, all little-endian:
 //  header   "P64XTRC1", u32 version, u32 header bytes, u32 line count (512),
@@ -230,7 +231,7 @@ auto CPU::ExecTrace::writeBuffer() -> void {
 }
 
 //the CPU cycle count now: profile.cpuCycles plus the clocks not yet folded in,
-//which the recompiler flushes before each instruction while tracing
+//those a recompiled block still defers included (CPU::recompiledPrologue)
 auto CPU::ExecTrace::inWindow() const -> bool {
   if(!options.cycleFrom && !options.cycleTo) return true;
   u64 now = cpu.profile.cpuCycles + cpu.pendingCount();

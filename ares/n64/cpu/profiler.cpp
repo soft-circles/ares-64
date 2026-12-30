@@ -732,10 +732,8 @@ auto CPU::updatePrologueHook() -> void {
   if constexpr(Accuracy::CPU::Recompiler) {
     bool want = debugger.tracer.instruction->enabled() || profiler.enabled.load(std::memory_order_relaxed)
              || execTrace.active();
-    if(recompiler.callInstructionPrologue != want) {
-      recompiler.callInstructionPrologue = want;
-      recompiler.reset();
-    }
+    //no recompiler reset: which blocks exist decides where cycles are charged
+    recompiler.runHooked = want;
   }
 #endif
 }
